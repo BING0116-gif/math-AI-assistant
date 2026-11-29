@@ -157,17 +157,86 @@ async def ensure_user():
 
 
 async def get_course(db):
-    from sqlalchemy import select
-    from app.data.models import Course, KnowledgePoint
+    from types import SimpleNamespace
+    from sqlalchemy import func, select
+    from app.data.models import (
+        Course,
+        KnowledgeGraphVersion,
+        KnowledgePoint,
+        Question,
+        QuestionKnowledgePoint,
+    )
+
     course = (await db.execute(
         select(Course).where(Course.code == COURSE_CODE, Course.status == "active")
     )).scalars().first()
-    if course is None or not course.default_version_id:
-        raise RuntimeError("课程 advanced-calculus 不存在或没有默认知识版本")
-    points = (await db.execute(select(KnowledgePoint).where(
-        KnowledgePoint.course_id == course.id,
-        KnowledgePoint.version_id == course.default_version_id))).scalars().all()
-    return course, {p.code for p in points}
+    if course is None:
+        raise RuntimeError("课程 advanced-calculus 不存在")
+
+    required_sets = []
+    for week in JOURNEY:
+        for entry in week:
+            is_review = entry[0] == "REVIEW"
+            codes = tuple(entry[1:]) if is_review else tuple(entry)
+            required_sets.append((codes, 3 if is_review else 4))
+
+    versions = list((await db.execute(
+        select(KnowledgeGraphVersion)
+        .where(
+            KnowledgeGraphVersion.course_id == course.id,
+            KnowledgeGraphVersion.status == "published",
+        )
+        .order_by(KnowledgeGraphVersion.created_at.desc())
+    )).scalars())
+    versions.sort(key=lambda version: version.id != course.default_version_id)
+
+    for version in versions:
+        points = list((await db.execute(select(KnowledgePoint).where(
+            KnowledgePoint.course_id == course.id,
+            KnowledgePoint.version_id == version.id,
+        ))).scalars())
+        codes = {point.code for point in points}
+        if any(not set(target_codes) <= codes for target_codes, _ in required_sets):
+            continue
+
+        has_question_coverage = True
+        for target_codes, minimum in required_sets:
+            available = (await db.execute(
+                select(func.count(func.distinct(Question.id)))
+                .select_from(Question)
+                .join(QuestionKnowledgePoint, QuestionKnowledgePoint.question_id == Question.id)
+                .join(KnowledgePoint, KnowledgePoint.id == QuestionKnowledgePoint.knowledge_point_id)
+                .where(
+                    Question.course_id == course.id,
+                    Question.version_id == version.id,
+                    Question.review_status == "published",
+                    Question.practice_eligible.is_(True),
+                    Question.grading_mode == "deterministic",
+                    Question.question_type.in_(ALL_TYPES),
+                    KnowledgePoint.version_id == version.id,
+                    KnowledgePoint.code.in_(target_codes),
+                )
+            )).scalar_one()
+            if available < minimum:
+                has_question_coverage = False
+                break
+
+        if has_question_coverage:
+            if version.id != course.default_version_id:
+                print(
+                    f"[course] 默认版本题目覆盖不足，演示数据使用已发布版本 "
+                    f"{version.version}（不修改课程默认版本）"
+                )
+            # Return only the fields this seed flow needs. Mutating the ORM
+            # Course object here would persist a global default-version change
+            # when the surrounding database session commits.
+            return SimpleNamespace(
+                id=course.id,
+                name=course.name,
+                default_version_id=version.id,
+            ), codes
+
+    raise RuntimeError("没有已发布的课程版本能满足演示计划的正式题目覆盖要求")
 
 
 async def seed_one_session(user_id, idx, item, course, kp_codes, rng, now):
@@ -217,7 +286,10 @@ async def seed_one_session(user_id, idx, item, course, kp_codes, rng, now):
                                   "question_id": attempt.question_id,
                                   "time_spent": time_spent, "correct": bool(attempt.correct)})
     else:
-        count = 3 if item["is_review"] else local.choice([4, 5])
+        # The legacy demo journey was authored against points with 4–5
+        # published questions. Current content releases can have exactly four
+        # for some points, so keep normal sessions within guaranteed coverage.
+        count = 3 if item["is_review"] else 4
         config = {
             "course_id": course.id, "version_id": course.default_version_id,
             "knowledge_point_codes": kps, "question_types": list(ALL_TYPES),

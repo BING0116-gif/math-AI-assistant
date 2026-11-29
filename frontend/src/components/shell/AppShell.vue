@@ -653,6 +653,23 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .user-chip:hover {
   border-color: var(--brand);
 }
+.sidebar--collapsed .theme-row {
+  justify-content: center;
+  padding-inline: 0;
+}
+.sidebar--collapsed .theme-row .caption,
+.sidebar--collapsed .user-chip__meta {
+  display: none;
+}
+.sidebar--collapsed .user-chip {
+  justify-content: center;
+  padding-inline: 0;
+}
+.sidebar--collapsed .account-switch {
+  padding-inline: 0;
+  text-align: center;
+  font-size: 11px;
+}
 .user-chip__meta {
   display: flex;
   flex-direction: column;

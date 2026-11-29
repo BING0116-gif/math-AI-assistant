@@ -4,6 +4,7 @@ import { loadFromStorage, saveToStorage } from '@/utils/storage'
 
 const THEME_KEY = 'math_ai_theme'
 const SIDEBAR_KEY = 'sidebar_collapsed'
+const SIDEBAR_EXPANSION_MIGRATION_KEY = 'sidebar_expansion_migration_v1'
 
 type ThemePreference = 'light' | 'dark' | 'system'
 
@@ -17,9 +18,20 @@ function normalizeTheme(value: unknown): ThemePreference {
   return value === 'dark' || value === 'system' ? value : 'light'
 }
 
+function loadSidebarCollapsed(): boolean {
+  // Earlier sidebar styles could persist a collapsed rail with clipped footer
+  // labels. Expand it once after this UI repair, then keep future user choices.
+  if (!loadFromStorage(SIDEBAR_EXPANSION_MIGRATION_KEY, false)) {
+    saveToStorage(SIDEBAR_KEY, false)
+    saveToStorage(SIDEBAR_EXPANSION_MIGRATION_KEY, true)
+    return false
+  }
+  return loadFromStorage(SIDEBAR_KEY, false)
+}
+
 export const useUiStore = defineStore('ui', () => {
   const theme = ref<ThemePreference>(normalizeTheme(loadFromStorage(THEME_KEY, 'light')))
-  const sidebarCollapsed = ref(loadFromStorage(SIDEBAR_KEY, false))
+  const sidebarCollapsed = ref(loadSidebarCollapsed())
   const inspectorOpen = ref(false)
   const mobileDrawerOpen = ref(false)
   // 登出流程进行中：由 useSignOut 置位，**导航落到登录页之后**才撤销。

@@ -43,3 +43,17 @@
 - UI 设计决策使用 `$ui-ux-pro-max`；需求澄清、PRD 和计划使用已有 `grill-master`、`prd-writer`、`spec-writer`、`spec-to-plan` 与 `slice-the-spec`。
 
 不要修改 `docs/archive/` 中的历史资料、`qdrant_storage/`、`data/math_ai.db`、`.env` 或用户未提交的文件，除非任务明确要求且范围已核实。
+
+## Agent skills
+
+### Issue tracker
+
+使用本地 Markdown 跟踪任务。参见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+使用默认分类标签。参见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+使用单一领域文档布局。参见 `docs/agents/domain.md`。
