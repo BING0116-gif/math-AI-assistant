@@ -380,6 +380,12 @@ class Settings(BaseSettings):
     # 上传/解析安全上限（由配置而非散落的硬编码）
     CONTENT_MAX_UPLOAD_BYTES: int = Field(default=50 * 1024 * 1024, alias="CONTENT_MAX_UPLOAD_BYTES")
     CONTENT_MAX_PAGES: int = Field(default=500, alias="CONTENT_MAX_PAGES")
+    # 结构化批量导入（CSV/JSON）行数上限
+    CONTENT_MAX_STRUCTURED_ROWS: int = Field(default=2000, alias="CONTENT_MAX_STRUCTURED_ROWS")
+    # 内容导入保留策略：failed/全部拒绝批次超过该天数后清除源文件；
+    # AI 分析运行超过该天数且不在保留窗口内时截断大 payload（保留审计骨架）。
+    CONTENT_RETENTION_DAYS: int = Field(default=180, alias="CONTENT_RETENTION_DAYS")
+    CONTENT_ANALYSIS_RUN_KEEP: int = Field(default=3, alias="CONTENT_ANALYSIS_RUN_KEEP")
     # 单次解析 subprocess 超时（秒）
     CONTENT_PARSER_TIMEOUT_SECONDS: int = Field(default=600, alias="CONTENT_PARSER_TIMEOUT_SECONDS")
     # 可选的重型版面解析 sidecar；留空时自动路由不会发起网络调用。

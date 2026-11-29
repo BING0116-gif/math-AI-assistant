@@ -139,12 +139,22 @@ async function uploadImport(event) {
 
 function pollImportTask(taskId) {
   if (importTaskTimer) clearTimeout(importTaskTimer)
+  // 连续查询失败自动重试，避免一次网络抖动就让进度条永久卡死
+  let pollFailures = 0
   const tick = async () => {
     try {
       importTask.value = unwrap(await adminReviewApi.getContentTask(taskId))
+      pollFailures = 0
       if (['pending', 'running', 'retrying'].includes(importTask.value.status)) importTaskTimer = setTimeout(tick, 1500)
       else await loadBatches()
-    } catch (e) { ElMessage.error(e.message || '无法读取解析进度') }
+    } catch (e) {
+      pollFailures += 1
+      if (pollFailures <= 5) {
+        importTaskTimer = setTimeout(tick, 3000)
+      } else {
+        ElMessage.error('解析进度查询连续失败，已停止自动刷新；可刷新页面查看批次状态')
+      }
+    }
   }
   tick()
 }
@@ -399,6 +409,78 @@ async function createDraftOne() {
     await Promise.all([selectCandidate(selectedId.value), loadStats()])
   } catch (e) {
     ElMessage.error(e.message)
+  }
+}
+
+// ── 批量操作（限低风险：批准仅对 AI PASS 候选生效）──
+function selectAllGreen() {
+  const green = candidates.value.filter((c) => latestGate(c.id) === 'PASS' && c.supported).map((c) => c.id)
+  if (!green.length) return ElMessage.warning('当前批次没有绿色候选（AI PASS 且受支持题型）')
+  selectedIds.value = green
+  ElMessage.success(`已选择 ${green.length} 道绿色候选`)
+}
+
+async function batchReviewQuestions() {
+  const drafts = questions.value.filter((item) => selectedQids.value.includes(item.id) && item.review_status === 'draft').map((item) => item.id)
+  if (!drafts.length) return ElMessage.warning('请选择草稿状态的题目')
+  let ok = 0
+  const failed = []
+  for (const qid of drafts) {
+    try {
+      await adminReviewApi.markReviewed(qid)
+      ok += 1
+    } catch (e) {
+      failed.push(`${qid.slice(0, 8)}: ${e.message}`)
+    }
+  }
+  if (failed.length) ElMessage.warning(`送审失败 ${failed.length} 道：${failed.slice(0, 3).join('；')}`)
+  ElMessage.success(`已送审 ${ok}/${drafts.length} 道`)
+  await loadQuestions()
+}
+
+// ── 结构化批量导入（CSV/JSON）──
+const structuredImporting = ref(false)
+const structuredPreview = ref(null)
+const structuredFile = ref(null)
+const structuredDialogVisible = ref(false)
+
+async function uploadStructured(event) {
+  const input = event.target
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!/\.(csv|json)$/i.test(file.name)) return ElMessage.error('仅支持 .csv / .json 文件')
+  structuredImporting.value = true
+  structuredFile.value = file
+  try {
+    structuredPreview.value = unwrap(await adminReviewApi.previewStructured(file))
+    structuredDialogVisible.value = true
+  } catch (e) {
+    ElMessage.error(e.message || '预检失败')
+  } finally {
+    structuredImporting.value = false
+  }
+}
+
+async function confirmStructuredImport() {
+  if (!structuredFile.value) return
+  structuredImporting.value = true
+  try {
+    const key = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
+    const data = unwrap(await adminReviewApi.createStructured(structuredFile.value, key))
+    structuredDialogVisible.value = false
+    const r = data.report || {}
+    ElMessage.success(
+      `已导入 ${r.valid_rows ?? 0} 行（无效 ${r.invalid_rows ?? 0} 行，其中可自动判题 ${r.supported_rows ?? 0} 行）`
+    )
+    batchId.value = data.batch?.id || ''
+    localStorage.setItem(BATCH_SELECTION_KEY, batchId.value)
+    await loadBatches()
+  } catch (e) {
+    ElMessage.error(e.message || '导入失败')
+  } finally {
+    structuredImporting.value = false
+    structuredFile.value = null
   }
 }
 
@@ -692,6 +774,10 @@ onBeforeUnmount(() => {
         {{ importing ? '上传中…' : '导入 PDF' }}
         <input type="file" accept="application/pdf,.pdf" :disabled="importing" @change="uploadImport" />
       </label>
+      <label class="wb-upload" :class="{ 'is-disabled': structuredImporting }">
+        {{ structuredImporting ? '处理中…' : '导入 CSV/JSON' }}
+        <input type="file" accept=".csv,.json,text/csv,application/json" :disabled="structuredImporting" @change="uploadStructured" />
+      </label>
       <el-select v-model="batchId" placeholder="选择批次" size="small" style="width: 260px" @change="selectBatch">
         <el-option v-for="b in batches" :key="b.id" :label="`${b.id.slice(0, 8)}… (${b.status}) ${(b.stats?.total_candidates ?? '')}`" :value="b.id" />
       </el-select>
@@ -961,6 +1047,7 @@ onBeforeUnmount(() => {
           <el-button type="primary" plain :disabled="!selectedId" @click="createDraftOne">创建草稿</el-button>
           <el-divider direction="vertical" />
           <el-button @click="runBatchAnalysis">批量 AI 分析（异步）</el-button>
+          <el-button @click="selectAllGreen">选择全部绿色（PASS）</el-button>
           <el-button @click="batchApprove">批量批准（仅 PASS）</el-button>
           <el-button @click="batchCreateDrafts">批量建草稿</el-button>
         </footer>
@@ -977,6 +1064,7 @@ onBeforeUnmount(() => {
             <el-radio-button label="retired">已退役</el-radio-button>
           </el-radio-group>
           <el-button size="small" @click="loadQuestions">刷新</el-button>
+          <el-button size="small" type="primary" plain @click="batchReviewQuestions">批量送审选中草稿</el-button>
           <el-button size="small" type="primary" plain @click="batchPublishRows">批量发布选中</el-button>
         </div>
         <el-table :data="questions" size="small" border stripe @selection-change="(rows) => (selectedQids = rows.map((r) => r.id))">
@@ -1046,6 +1134,40 @@ onBeforeUnmount(() => {
         </el-timeline-item>
       </el-timeline>
     </el-drawer>
+
+    <!-- 结构化导入 dry-run 预检报告 -->
+    <el-dialog v-model="structuredDialogVisible" title="结构化导入预检报告" width="min(720px, 94vw)">
+      <div v-if="structuredPreview" class="wb-structured-summary">
+        <p>
+          共 <strong>{{ structuredPreview.total_rows }}</strong> 行：
+          <span style="color: var(--success)">有效 {{ structuredPreview.valid_rows }}</span> ·
+          <span style="color: var(--danger)">无效 {{ structuredPreview.invalid_rows }}</span> ·
+          可自动判题 {{ structuredPreview.supported_rows }} 行
+        </p>
+        <div v-if="structuredPreview.errors?.length" class="wb-structured-errors">
+          <el-table :data="structuredPreview.errors.slice(0, 20)" size="small" max-height="260">
+            <el-table-column prop="row" label="行号" width="70" />
+            <el-table-column prop="field" label="字段" width="160" />
+            <el-table-column prop="message" label="错误" />
+          </el-table>
+          <p v-if="structuredPreview.errors_truncated" class="wb-structured-more">
+            仅显示前 20 条错误，导入有效行后其余错误以批次 stats 为准。
+          </p>
+        </div>
+        <p v-else style="color: var(--success)">全部行校验通过，可以直接导入。</p>
+      </div>
+      <template #footer>
+        <el-button @click="structuredDialogVisible = false; structuredFile = null">取消</el-button>
+        <el-button
+          type="primary"
+          :disabled="!structuredPreview?.valid_rows"
+          :loading="structuredImporting"
+          @click="confirmStructuredImport"
+        >
+          导入有效行（{{ structuredPreview?.valid_rows ?? 0 }}）
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
   </AdminShell>
 </template>
@@ -1072,6 +1194,9 @@ onBeforeUnmount(() => {
 .wb-import-status__head strong { color: var(--accent); }
 .wb-import-status__meta { color: var(--ink-2); font-size: var(--type-xs); }
 .wb-import-status__error { color: var(--danger); }
+.wb-structured-summary { display: flex; flex-direction: column; gap: 12px; }
+.wb-structured-errors { display: flex; flex-direction: column; gap: 8px; }
+.wb-structured-more { color: var(--ink-2); font-size: var(--type-xs); margin: 0; }
 .wb-title { font-size: var(--type-lg); margin: 0; font-weight: 500; }
 .wb-spacer { flex: 1; }
 .wb-tabs { flex: 1 1 0; min-height: 0; padding: 0 20px; display: flex; flex-direction: column; overflow: hidden; }

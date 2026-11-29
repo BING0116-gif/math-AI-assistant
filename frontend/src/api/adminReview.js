@@ -51,6 +51,19 @@ export const adminReviewApi = {
   setDuplicateDisposition: (qid, payload) => api.post(`/admin/content/questions/${qid}/duplicate-disposition`, payload),
   updateSourceLicense: (docId, payload) => api.patch(`/admin/content/source-documents/${docId}/license`, payload),
 
+  // 结构化批量导入（CSV/JSON）
+  previewStructured: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post('/admin/content/imports/structured/preview', form)
+  },
+  createStructured: (file, key) => {
+    const form = new FormData()
+    form.append('file', file)
+    if (key) form.append('idempotency_key', key)
+    return api.post('/admin/content/imports/structured', form)
+  },
+
   // 异步内容任务（MinerU 解析等）
   getContentTask: (taskId) => api.get(`/admin/content/tasks/${taskId}`),
   cancelTask: (taskId) => api.post(`/admin/content/tasks/${taskId}/cancel`),

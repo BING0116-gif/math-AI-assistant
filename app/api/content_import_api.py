@@ -43,6 +43,7 @@ from app.services.content_import import (
     ContentImportService,
     get_content_import_service,
 )
+from app.services.content_structured_import import StructuredImportService
 from app.services.content_review import (
     ContentReviewError,
     ContentReviewService,
@@ -230,6 +231,53 @@ async def create_import(
     except Exception as e:  # noqa: BLE001
         logger.exception("创建导入异常")
         raise HTTPException(status_code=500, detail={"code": "INTERNAL", "message": str(e)})
+
+
+_structured_import_service = StructuredImportService()
+
+
+@router.post("/imports/structured/preview")
+async def preview_structured_import(
+    request: Request,
+    file: UploadFile = File(...),
+):
+    """结构化导入 dry-run：校验 CSV/JSON 并返回逐行报告，不落库。"""
+    require_admin_role(request)
+    content = await file.read()
+    try:
+        report = await _structured_import_service.preview(file.filename or "", content)
+    except ContentParseError as e:
+        raise HTTPException(status_code=400, detail={"code": e.code, "message": e.message})
+    except Exception as e:  # noqa: BLE001
+        logger.exception("结构化导入预检异常")
+        raise HTTPException(status_code=500, detail={"code": "INTERNAL", "message": str(e)})
+    return {"code": 0, "data": report}
+
+
+@router.post("/imports/structured")
+async def create_structured_import(
+    request: Request,
+    file: UploadFile = File(...),
+    idempotency_key: Optional[str] = Form(None),
+):
+    """结构化批量导入：CSV/JSON 校验通过的行直接落候选题，进入既有审核发布管线。"""
+    require_admin_role(request)
+    admin_id = _admin_user_id(request)
+    content = await file.read()
+    try:
+        batch, report, created = await _structured_import_service.create_import(
+            admin_user_id=admin_id,
+            filename=file.filename or "",
+            content=content,
+            idempotency_key=idempotency_key,
+        )
+    except ContentParseError as e:
+        raise HTTPException(status_code=400, detail={"code": e.code, "message": e.message})
+    except Exception as e:  # noqa: BLE001
+        logger.exception("结构化导入异常")
+        raise HTTPException(status_code=500, detail={"code": "INTERNAL", "message": str(e)})
+    data = {"batch": _serialize_batch(batch), "report": report, "created": created}
+    return {"code": 0, "data": data}
 
 
 @router.get("/imports")

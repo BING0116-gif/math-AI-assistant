@@ -295,6 +295,18 @@ class MemoryScheduledTasks:
         self._scheduler.add_job(queue_expired_note_cleanup, "interval", hours=1, id="queue_expired_note_cleanup", replace_existing=True)
         self._scheduler.add_job(process_note_cleanup_tasks, "interval", minutes=10, id="process_note_cleanup_tasks", replace_existing=True)
 
+        # 内容导入保留策略：failed/全部拒绝批次的源文件清理 + 过期 AI 分析运行瘦身
+        from app.services.content_retention import cleanup_expired_import_assets
+        self._scheduler.add_job(
+            cleanup_expired_import_assets,
+            CronTrigger(hour=4, minute=0),
+            id="cleanup_expired_import_assets",
+            name="内容导入保留策略",
+            max_instances=1,
+            coalesce=True,
+            replace_existing=True,
+        )
+
         # Phase 3 proactive learning: all jobs create only durable, in-app actions.
         from app.services import proactive_learning as proactive
         for fn, job_id in ((proactive.generate_due_reviews, "generate_due_reviews"),
