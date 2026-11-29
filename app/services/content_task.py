@@ -37,6 +37,10 @@ STATUS_CANCELLED = "cancelled"
 
 _CLAIMABLE = (STATUS_PENDING, STATUS_RETRYING)
 
+# running 任务心跳超过该秒数视为僵尸（worker 崩溃/重启后遗留）。
+# 单次解析静默上限为 layout-worker/MinerU 超时（≤900s），取其两倍以上避免误判。
+STALE_RUNNING_SECONDS = 1800
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -141,6 +145,59 @@ async def touch_heartbeat(task_id: str, worker_id: str) -> None:
             .values(heartbeat_at=_now(), updated_at=_now())
         )
         await db.commit()
+
+
+async def reclaim_stale_running(stale_seconds: int = STALE_RUNNING_SECONDS) -> int:
+    """回收心跳超时的 running 任务（worker 崩溃/重启后的僵尸任务）。
+
+    - 仍有重试额度 → retrying（短暂退避后可被重新认领），不占用 max_retries 之外的额度判断除外；
+    - 重试额度耗尽 → failed，并对 import_parse 同步把所属批次置为 failed，
+      避免批次永远停留在 parsing。
+    返回回收的任务数。
+    """
+    threshold = _now() - timedelta(seconds=max(60, stale_seconds))
+    reclaimed = 0
+    async with get_db_session() as db:
+        rows = (
+            await db.execute(
+                select(ContentTask)
+                .where(ContentTask.status == STATUS_RUNNING)
+                .where(or_(ContentTask.heartbeat_at.is_(None), ContentTask.heartbeat_at < threshold))
+            )
+        ).scalars().all()
+        for task in rows:
+            if task.retry_count < task.max_retries:
+                task.status = STATUS_RETRYING
+                task.retry_count += 1
+                task.next_run_at = _now() + timedelta(seconds=5)
+                task.error_code = "WORKER_LOST"
+                task.error_message = "worker 心跳超时，任务已自动回收等待重试"
+                canonical = await db.get(AsyncTask, task.task_id or task.id)
+                if canonical is not None:
+                    transition_async(canonical, "retryable_failed", error=task.error_message)
+            else:
+                task.status = STATUS_FAILED
+                task.error_code = "WORKER_LOST"
+                task.error_message = "worker 心跳超时且重试额度已用尽"
+                task.completed_at = _now()
+                canonical = await db.get(AsyncTask, task.task_id or task.id)
+                if canonical is not None:
+                    transition_async(canonical, "permanently_failed", error=task.error_message)
+                if task.kind == KIND_IMPORT_PARSE:
+                    from app.data.models import ImportBatch
+
+                    batch = await db.get(ImportBatch, task.ref_id)
+                    if batch is not None and batch.status in ("pending", "parsing"):
+                        batch.status = "failed"
+                        batch.error_code = "WORKER_LOST"
+                        batch.error_message = task.error_message
+                        batch.completed_at = _now()
+            task.updated_at = _now()
+            reclaimed += 1
+        if reclaimed:
+            await db.commit()
+            logger.warning("回收 %s 个心跳超时的 running 任务", reclaimed)
+    return reclaimed
 
 
 async def update_progress(task_id: str, **fields: Any) -> None:

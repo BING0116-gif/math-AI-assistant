@@ -25,6 +25,8 @@ from app.services.question_splitter import (
     SECTION_CHOICE,
     SECTION_FILL,
     SECTION_PROOF,
+    _detect_set,
+    _is_discard_block,
     normalize_section,
     split_document,
 )
@@ -41,6 +43,36 @@ def doc_of(blocks):
 
 def identities(splits):
     return [s.identity for s in splits]
+
+
+# ══════════════════════════════════════════════════════════════════
+# § 泛化 set / 页眉识别回归
+# ══════════════════════════════════════════════════════════════════
+class TestGeneralizedSetAndHeaders:
+    def test_generic_paper_titles_detected_as_set(self):
+        # 历史格式：函数与极限自测题A
+        assert _detect_set("函数与极限自测题 A") == "A"
+        # 泛化：其他来源的常见试卷标题
+        assert _detect_set("高等数学（上）期末试卷 B") == "B"
+        assert _detect_set("第一章测试题(C)") == "C"
+        assert _detect_set("A卷") == "A"
+        assert _detect_set("B 卷") == "B"
+
+    def test_set_not_detected_in_question_body(self):
+        # 长题干正文出现"试卷/测试"不触发换组
+        assert _detect_set("某次测试题难度较大，设 f(x)=x^2，求其导数并讨论单调性。") is None
+
+    def test_generic_chapter_headers_discarded(self):
+        assert _is_discard_block(B("第二章 导数与微分")) is True
+        assert _is_discard_block(B("第三章 中值定理及导数的应用")) is True
+        assert _is_discard_block(B("附录 常用公式表")) is True
+        # 历史已知页眉仍保留
+        assert _is_discard_block(B("微积分学习辅导与提高")) is True
+
+    def test_chapter_prefix_inside_stem_not_discarded(self):
+        # 以"第X章"开头的正常题干行（非标题行形态）不应被页眉过滤
+        stem = "第三章的内容包括拉格朗日中值定理与柯西中值定理，请证明拉格朗日中值定理，并说明其几何意义，以及它与罗尔定理之间的关系。"
+        assert _is_discard_block(B(stem)) is False
 
 
 # ══════════════════════════════════════════════════════════════════

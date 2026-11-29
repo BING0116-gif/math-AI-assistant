@@ -37,7 +37,7 @@ from app.services.question_splitter import (
     SECTION_PROOF,
     SplitQuestion,
     _SECTION_HEADER_RE,
-    _SET_RE,
+    _SET_EMBEDDED_RE,
     normalize_section,
 )
 
@@ -193,14 +193,14 @@ class ContentAnswerMatcher:
                 if _ANSWER_MARK_RE.search(text or ""):
                     in_answer = True
                     # 文档级「…解答与提示」可能同时是套头；交给下面统一 detect_set
-                    s = _SET_RE.search(text or "")
+                    s = _SET_EMBEDDED_RE.search(text or "")
                     if s:
                         set_id = s.group(1).upper()
                     continue
                 continue
 
-            # 1) 套头：函数与极限自测题{A|B|C}解答与提示
-            s = _SET_RE.search(text or "")
+            # 1) 套头：函数与极限自测题{A|B|C}解答与提示（含泛化试卷标题）
+            s = _SET_EMBEDDED_RE.search(text or "")
             if s:
                 cur = finalize(cur)
                 set_id = s.group(1).upper()

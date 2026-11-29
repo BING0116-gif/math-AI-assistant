@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -97,6 +98,8 @@ class ParsedDocument:
     blocks: List[PageBlock] = field(default_factory=list)
     # MinerU 页码映射不确定时置 True，candidate 据此标记 source_page=null + warning
     page_mapping_uncertain: bool = False
+    # 解析降级/异常记录（如 layout-worker 单页失败降级页码），写入批次 stats 供审核端查看
+    warnings: List[str] = field(default_factory=list)
 
 
 def _parsed_document_from_worker(payload: object) -> ParsedDocument:
@@ -184,6 +187,26 @@ def _merge_worker_payloads(payloads: List[Dict[str, object]]) -> Dict[str, objec
         "pages": pages,
         "blocks": blocks,
         "page_mapping_uncertain": any(bool(p.get("page_mapping_uncertain")) for p in payloads),
+    }
+
+
+def _quick_page_payload(text: str, page_number: int) -> Dict[str, object]:
+    """layout-worker 单页失败时的降级 payload：PyMuPDF 纯文本按行成块。
+
+    输出结构与 worker payload 同构，可并入 _merge_worker_payloads；该页
+    无文本（纯扫描页）时自然产出空块，由上层质量闸门兜底。
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return {
+        "parser_name": f"{MODE_LAYOUT_WORKER}+quick",
+        "parser_version": "degraded",
+        "markdown": "\n".join(lines),
+        "pages": [{"page": page_number, "text": "\n".join(lines)}],
+        "blocks": [
+            {"text": line, "page": page_number, "kind": BLOCK_KIND_TEXT}
+            for line in lines
+        ],
+        "page_mapping_uncertain": False,
     }
 
 
@@ -307,6 +330,7 @@ class DocumentParser:
                         progress_callback(total_pages, total_pages)
                     return _parsed_document_from_worker(response.json())
                 payloads: List[Dict[str, object]] = []
+                degraded_pages: List[int] = []
                 with tempfile.TemporaryDirectory(prefix="layout_pages_") as page_dir:
                     for page_index in range(total_pages):
                         page_number = page_index + 1
@@ -318,21 +342,49 @@ class DocumentParser:
                         finally:
                             single_page.close()
 
-                        with page_path.open("rb") as handle:
-                            response = httpx.post(
-                                f"{base_url}/v1/parse",
-                                files={"file": (page_path.name, handle, "application/pdf")},
-                                timeout=float(settings.LAYOUT_WORKER_TIMEOUT_SECONDS),
+                        # 单页重试（短退避）；重试仍失败则降级为该页纯文本提取，
+                        # 不让单页异常中断整批解析。
+                        payload: Optional[Dict[str, object]] = None
+                        last_error = ""
+                        for attempt in range(3):
+                            try:
+                                with page_path.open("rb") as handle:
+                                    response = httpx.post(
+                                        f"{base_url}/v1/parse",
+                                        files={"file": (page_path.name, handle, "application/pdf")},
+                                        timeout=float(settings.LAYOUT_WORKER_TIMEOUT_SECONDS),
+                                    )
+                                if response.status_code == 200:
+                                    payload = _repage_worker_payload(response.json(), page_number)
+                                    break
+                                last_error = f"HTTP {response.status_code}: {response.text[-300:]}"
+                            except (ContentParseError, ParserCancelled):
+                                raise
+                            except Exception as exc:  # noqa: BLE001
+                                last_error = str(exc)
+                            if attempt < 2:
+                                time.sleep(1.0 * (attempt + 1))
+                        if payload is None:
+                            try:
+                                fallback_text = source[page_index].get_text("text")
+                            except Exception:  # noqa: BLE001
+                                fallback_text = ""
+                            degraded_pages.append(page_number)
+                            logger.warning(
+                                "layout-worker 第 %s 页解析失败，已降级为快速文本提取: %s",
+                                page_number,
+                                last_error,
                             )
-                        if response.status_code != 200:
-                            raise ContentParseError(
-                                PARSE_FAILED,
-                                f"layout-worker 第 {page_number} 页返回 {response.status_code}: {response.text[-1000:]}",
-                            )
-                        payloads.append(_repage_worker_payload(response.json(), page_number))
+                            payload = _quick_page_payload(fallback_text, page_number)
+                        payloads.append(payload)
                         if progress_callback is not None:
                             progress_callback(page_number, total_pages)
-                return _parsed_document_from_worker(_merge_worker_payloads(payloads))
+                parsed = _parsed_document_from_worker(_merge_worker_payloads(payloads))
+                if degraded_pages:
+                    parsed.warnings.append(
+                        f"layout_worker_degraded_pages:{','.join(str(p) for p in degraded_pages)}"
+                    )
+                return parsed
             finally:
                 source.close()
         except (ContentParseError, ParserCancelled):

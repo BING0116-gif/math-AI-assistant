@@ -67,15 +67,26 @@ _EMBEDDED_TOP_NUM_RE = re.compile(
     r"(?<=[。！？；;）).])\s*(\d{1,3})\s*[\.．、)]\s*"
     r"(?=(?:设|已知|若|求|计算|证明|判断|下列|函数|填|试|求证))"
 )
-# set 识别：函数与极限自测题A / ...B / ...C
-_SET_RE = re.compile(r"函数与极限自测题\s*([A-Ca-c])")
+# set 识别：泛化的试卷集标题（自测题/测试题/测验/试卷/练习题 + A-D 卷号，
+# 或独立的 A卷/B卷）。仅在短行（标题行）上匹配，避免题干正文误触发。
+_SET_RE = re.compile(
+    r"^(?:.*?(?:自测题|测试题|测试卷|测验|试卷|练习题)\s*[（(]?\s*([A-Da-d])\s*[）)]?"
+    r"|([A-Da-d])\s*[组卷篇])\s*$"
+)
+# 嵌入式 set 提取：供答案匹配器从「…自测题A解答与提示」等带后缀的文档级
+# 标题中提取套号使用；splitter 题目区识别不使用（避免正文误触发）。
+_SET_EMBEDDED_RE = re.compile(
+    r"(?:自测题|测试题|测试卷|测验|试卷|练习题)\s*[（(]?\s*([A-Da-d])\s*[）)]?"
+)
 _ANSWER_MARK_RE = re.compile(r"解答与提示|解答|答\s*案")
 # 子问题 (1) (2)
 _SUBQ_RE = re.compile(r"[（(]\s*\d+\s*[）)]")
 # 页脚页码：第 X 页
 _PAGE_NUM_RE = re.compile(r"^\s*第\s*\d+\s*页\s*$")
-# 已知页眉
+# 已知页眉（历史数据兼容；其余通用页眉走 _HEADER_LINE_RE）
 _KNOWN_HEADERS = ("微积分学习辅导与提高", "第一章 函数与极限")
+# 通用章节页眉：第X章/节 标题行（限长，避免把以"第X章"开头的题干误杀）
+_HEADER_LINE_RE = re.compile(r"^(?:第[一二三四五六七八九十百\d]+\s*[章节讲]|附录|参考文献|目\s*录)\s*.{0,30}$")
 
 
 @dataclass
@@ -135,16 +146,23 @@ def _is_discard_block(block: PageBlock) -> bool:
         return True
     if _PAGE_NUM_RE.match(text):
         return True
-    if text in _KNOWN_HEADERS or text.startswith(_KNOWN_HEADERS[0]):
+    if any(text == h or text.startswith(h) for h in _KNOWN_HEADERS):
+        return True
+    if len(text) <= 34 and _HEADER_LINE_RE.match(text):
         return True
     return False
 
 
 def _detect_set(text: str) -> Optional[str]:
-    m = _SET_RE.search(text or "")
+    raw = (text or "").strip()
+    # 仅在标题短行上识别 set，题干正文出现"试卷/测试"等词不触发换组
+    if not raw or len(raw) > 40:
+        return None
+    m = _SET_RE.match(raw)
     if not m:
         return None
-    return m.group(1).upper()
+    letter = m.group(1) or m.group(2)
+    return letter.upper() if letter else None
 
 
 def _is_answer_region_block(text: str) -> bool:

@@ -199,9 +199,20 @@ async def worker_loop(
     poll_interval: float = 2.0,
     stop_event: Optional[asyncio.Event] = None,
 ) -> None:
+    from app.services.content_task import reclaim_stale_running
+
     worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}"
     logger.info("content worker 启动: %s", worker_id)
+    last_reclaim_check = 0.0
     while stop_event is None or not stop_event.is_set():
+        # 周期性回收其他 worker 崩溃遗留的 running 僵尸任务（每 ~60s 一次）。
+        now_mono = asyncio.get_running_loop().time()
+        if now_mono - last_reclaim_check >= 60.0:
+            last_reclaim_check = now_mono
+            try:
+                await reclaim_stale_running()
+            except Exception:  # noqa: BLE001
+                logger.exception("僵尸任务回收失败，本轮跳过")
         task = await claim_next_task(worker_id)
         if task is None:
             await asyncio.sleep(poll_interval)

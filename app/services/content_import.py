@@ -362,6 +362,18 @@ class ContentImportService:
                             batch_id_snapshot,
                             exc_info=True,
                         )
+            # 最终质量闸门：经历全部降级尝试后仍完全提取不到文本（扫描件的
+            # 确定性指标），直接失败并给出可操作提示，不产出空候选/乱码批次。
+            # 仅拦截 empty_text；文本量少或字形异常仍放行，交由审核环节处理。
+            # 判断依据是实际产出结果的解析器（auto 模式下 snapshot 仍为 "auto"）。
+            if parsed.parser_name == MODE_QUICK:
+                final_ok, final_reason = _parsed_quality(parsed)
+                if not final_ok and final_reason == "empty_text":
+                    raise ContentParseError(
+                        "SCANNED_PDF_HINT",
+                        "PDF 完全提取不到文本，疑似纯扫描件。快速解析无法处理，"
+                        "请在服务器配置 layout-worker 或 MinerU 后选择对应模式重试。",
+                    )
             parsed_pages = len(parsed.pages) or max((b.page or 0 for b in parsed.blocks), default=page_count)
             await emit(stage="splitting", stage_label="识别题目边界", percent=48, pages=parsed_pages, questions=0)
             splits = split_document(parsed)
@@ -411,6 +423,7 @@ class ContentImportService:
                     ),
                 },
                 "fallback_reason": fallback_reason,
+                "parse_warnings": list(parsed.warnings or []),
                 "warning_counts": self._warning_counts(candidates),
             }
             batch.completed_at = datetime.now(timezone.utc)

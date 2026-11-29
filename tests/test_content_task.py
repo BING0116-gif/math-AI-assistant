@@ -177,3 +177,114 @@ class TestWorkerProcessing:
         assert ok is True
         final = await process_task(task.id)
         assert final == "cancelled"
+
+
+class TestStaleReclaim:
+    """worker 崩溃后 running 僵尸任务的回收回归测试。"""
+
+    pytestmark = pytest.mark.asyncio
+
+    async def _stale_running_task(self, engine, session_factory, patch_global_session_factory, max_retries=3):
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        task = await enqueue_task("import_parse", "batch-1", max_retries=max_retries)
+        await claim_next_task("worker-crashed")
+        # 心跳拨回阈值之前，模拟 worker 崩溃后遗留
+        async with session_factory() as db:
+            await db.execute(
+                update(ContentTask)
+                .where(ContentTask.id == task.id)
+                .values(heartbeat_at=datetime.now(timezone.utc) - timedelta(seconds=3600))
+            )
+            await db.commit()
+        return task
+
+    async def test_stale_running_reclaimed_to_retrying(
+        self, engine, session_factory, patch_global_session_factory
+    ):
+        from app.services.content_task import reclaim_stale_running
+
+        task = await self._stale_running_task(engine, session_factory, patch_global_session_factory)
+        reclaimed = await reclaim_stale_running(stale_seconds=1800)
+        assert reclaimed == 1
+        fresh = await get_task(task.id)
+        assert fresh.status == STATUS_RETRYING
+        assert fresh.error_code == "WORKER_LOST"
+
+    async def test_fresh_running_task_not_reclaimed(
+        self, engine, session_factory, patch_global_session_factory
+    ):
+        from app.services.content_task import reclaim_stale_running
+
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        await enqueue_task("import_parse", "batch-1", max_retries=3)
+        await claim_next_task("worker-live")
+        assert await reclaim_stale_running(stale_seconds=1800) == 0
+
+    async def test_stale_running_exhausted_fails_batch(
+        self, engine, session_factory, patch_global_session_factory, patch_storage_root
+    ):
+        from app.data.models import ImportBatch
+        from app.services.content_task import reclaim_stale_running
+
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        from app.services.content_import import ContentImportService
+
+        service = ContentImportService()
+        batch, _ = await service.create_import(
+            admin_user_id="admin-1",
+            original_filename="test.pdf",
+            content=make_pdf("一、选择题\n1. 求 f(x)=x^2 的导数。\n"),
+        )
+        task = await enqueue_task("import_parse", batch.id, max_retries=0)
+        await claim_next_task("worker-crashed")
+        async with session_factory() as db:
+            await db.execute(
+                update(ContentTask)
+                .where(ContentTask.id == task.id)
+                .values(heartbeat_at=datetime.now(timezone.utc) - timedelta(seconds=3600))
+            )
+            await db.commit()
+
+        reclaimed = await reclaim_stale_running(stale_seconds=1800)
+        assert reclaimed == 1
+        fresh = await get_task(task.id)
+        assert fresh.status == STATUS_FAILED
+        assert fresh.error_code == "WORKER_LOST"
+        # 所属批次不能永远停留在 parsing
+        async with session_factory() as db:
+            fresh_batch = await db.get(ImportBatch, batch.id)
+        assert fresh_batch.status == "failed"
+        assert fresh_batch.error_code == "WORKER_LOST"
+
+
+class TestScannedPdfGate:
+    """纯扫描件（完全无文本）快速解析应快速失败并给出可操作提示。"""
+
+    pytestmark = pytest.mark.asyncio
+
+    async def test_empty_text_pdf_fails_with_hint(
+        self, engine, session_factory, patch_global_session_factory, patch_storage_root
+    ):
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        from app.data.models import ImportBatch
+        from app.services.content_import import ContentImportService
+
+        service = ContentImportService()
+        batch, _ = await service.create_import(
+            admin_user_id="admin-1",
+            original_filename="scanned.pdf",
+            content=make_pdf(""),
+            mode=MODE_QUICK,
+        )
+        task = await enqueue_task("import_parse", batch.id, max_retries=3)
+        final = await process_task(task.id)
+        # 任务进入重试队列，批次明确失败并携带提示码
+        assert final == STATUS_RETRYING
+        async with session_factory() as db:
+            fresh_batch = await db.get(ImportBatch, batch.id)
+        assert fresh_batch.status == "failed"
+        assert fresh_batch.error_code == "SCANNED_PDF_HINT"
