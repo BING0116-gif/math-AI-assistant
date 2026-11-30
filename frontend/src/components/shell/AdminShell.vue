@@ -11,6 +11,7 @@ const authStore = useAuthStore()
 
 const items = [
   { to: '/admin', label: '后台概览' },
+  { to: '/admin/knowledge', label: '知识库管理' },
   { to: '/admin/review', label: '题库导入与审核' },
   { to: '/admin/papers', label: '组卷工作台' },
   { to: '/admin/readiness', label: '能力就绪度' },

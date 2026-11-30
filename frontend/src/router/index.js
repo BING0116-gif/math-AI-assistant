@@ -142,6 +142,12 @@ const routes = [
     meta: { title: '回答质量抽检 - 数学AI助手', transition: 'slide-fade', requiresAuth: true, requiresAdmin: true },
   },
   {
+    path: '/admin/knowledge',
+    name: 'AdminKnowledge',
+    component: () => import('@/views/AdminKnowledgeView.vue'),
+    meta: { title: '知识库管理 - 数学AI助手', transition: 'slide-fade', requiresAuth: true, requiresAdmin: true },
+  },
+  {
     // 兜底 404：未知路径不再渲染空白页（历史 bug：/knowledge/{code} 等死链白屏）
     path: '/:pathMatch(.*)*',
     name: 'NotFound',

@@ -48,7 +48,10 @@ onMounted(load)
         </section>
 
         <section class="action-grid" aria-label="管理员操作">
-          <button class="action-card action-card--primary" type="button" @click="router.push('/admin/review')">
+          <button class="action-card action-card--primary" type="button" @click="router.push('/admin/knowledge')">
+            <strong>知识库管理</strong><span>按课程章节维护知识点、编辑信息与先修关系并实时保存</span>
+          </button>
+          <button class="action-card" type="button" @click="router.push('/admin/review')">
             <strong>导入题库</strong><span>上传 PDF，解析候选题并进入审核流程</span>
           </button>
           <button class="action-card" type="button" @click="router.push('/admin/review')">

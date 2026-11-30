@@ -42,6 +42,7 @@ from app.api.readiness_api import router as readiness_router
 from app.api.admin_overview_api import router as admin_overview_router
 from app.api.admin_agent_metrics_api import router as admin_agent_metrics_router
 from app.api.admin_learning_effectiveness_api import router as admin_learning_effectiveness_router
+from app.api.admin_knowledge_api import router as admin_knowledge_router
 from app.api.quality_admin_api import router as quality_admin_router
 from app.api.notes_api import router as notes_router
 from app.api.student_paper_api import router as student_paper_router
@@ -106,6 +107,7 @@ def _register_routers(target_app: FastAPI) -> None:
         admin_overview_router,
         admin_agent_metrics_router,
         admin_learning_effectiveness_router,
+        admin_knowledge_router,
         quality_admin_router,
         notes_router,
         student_paper_router,
